@@ -112,26 +112,8 @@ public final class GameActivity extends NativeActivity {
     private Runnable statusHideTask;
     private final boolean[] touchKeys=new boolean[256],sentKeys=new boolean[256];
 
-    private static native float nativeTiltProcess(float rawHorizontal, float sensitivity, boolean invert, float deadzone);
-    private static native void nativeTiltCalibrate();
-    private static native void nativeTiltReset();
     private static native float nativeDInputRadialX(float x, float y, float deadzone, float curveWeight);
     private static native float nativeDInputRadialY(float x, float y, float deadzone, float curveWeight);
-
-    private static float safeTiltProcess(float rawHorizontal, float sensitivity, boolean invert, float deadzone) {
-        try {
-            return nativeTiltProcess(rawHorizontal, sensitivity, invert, deadzone);
-        } catch (Throwable ignored) {
-            float turn = rawHorizontal * sensitivity * (invert ? -1 : 1);
-            return Math.max(-1f, Math.min(1f, turn));
-        }
-    }
-
-    private static void safeTiltCalibrate() {
-        try {
-            nativeTiltCalibrate();
-        } catch (Throwable ignored) {}
-    }
 
     private static float safeDInputRadialX(float x, float y, float deadzone, float curveWeight) {
         try {
@@ -149,8 +131,10 @@ public final class GameActivity extends NativeActivity {
         }
     }
 
-    private boolean tiltLeft,tiltRight,tiltEnabled,tiltCalibrate=true;
-    private float tiltFiltered,tiltNeutral,tiltSensitivity=1;
+    private boolean tiltEnabled,tiltCalibrate=true,tiltActive,physicalPadConnected,tiltBridgeWarned;
+    private float tiltDeadzone=2f,tiltFullLock=30f,tiltCurve=0.65f;
+    private final TiltSteering tiltSteering=new TiltSteering();
+    private int tiltRotation=-1;
     private boolean tiltInvert;
     private android.hardware.SensorManager tiltSensors;
     private android.hardware.Sensor tiltSensor;
@@ -158,33 +142,66 @@ public final class GameActivity extends NativeActivity {
         @Override public void onAccuracyChanged(android.hardware.Sensor sensor,int accuracy) {}
         @Override public void onSensorChanged(android.hardware.SensorEvent event) {
             int rotation=getWindowManager().getDefaultDisplay().getRotation();
-            float horizontal=rotation==android.view.Surface.ROTATION_90?-event.values[1]:
-                    rotation==android.view.Surface.ROTATION_270?event.values[1]:event.values[0];
-            if(tiltCalibrate) {
-                tiltNeutral=horizontal;
-                tiltFiltered=horizontal;
+            if(tiltCalibrate||rotation!=tiltRotation) {
+                tiltSteering.reset();
+                tiltRotation=rotation;
                 tiltCalibrate=false;
-                safeTiltCalibrate();
             }
-            float turn = safeTiltProcess(horizontal, tiltSensitivity, tiltInvert, 0.04f);
-            if(!foreground||!hasWindowFocus()||!tiltEnabled||touchControls==null||!touchControls.isDriving()) {setTiltKeys(false,false);return;}
-            setTiltKeys(turn < -0.15f, turn > 0.15f);
+            float horizontal=rotation==android.view.Surface.ROTATION_90?-event.values[1]:
+                    rotation==android.view.Surface.ROTATION_270?event.values[1]:
+                    rotation==android.view.Surface.ROTATION_180?-event.values[0]:event.values[0];
+            float vertical=(rotation==android.view.Surface.ROTATION_90||rotation==android.view.Surface.ROTATION_270)?
+                    event.values[0]:event.values[1];
+            float turn=tiltSteering.process(horizontal,vertical,event.values[2],event.timestamp,tiltDeadzone,tiltFullLock,tiltCurve,tiltInvert);
+            boolean active=foreground&&hasWindowFocus()&&tiltEnabled&&!physicalPadConnected&&
+                    touchControls!=null&&touchControls.isDriving();
+            setTiltSteering(turn,active);
         }
     };
     private int keyLeft = 0xcb;
     private int keyRight = 0xcd;
 
     private void sendCombinedKey(int scan) {
-        boolean held=touchKeys[scan]||(scan==keyLeft&&tiltLeft)||(scan==keyRight&&tiltRight);
+        boolean held=touchKeys[scan];
         if(sentKeys[scan]!=held) {sentKeys[scan]=held;nativeKey(scan,held);}
     }
     private void setTouchKey(int scan,boolean down) {touchKeys[scan]=down;sendCombinedKey(scan);}
-    private void setTiltKeys(boolean left,boolean right) {tiltLeft=left;tiltRight=right;sendCombinedKey(keyLeft);sendCombinedKey(keyRight);}
+    private void setTiltSteering(float turn,boolean active) {
+        if(!active&&!tiltActive)return;
+        try {
+            boolean sent=io.mininxd.nfsu2.net.RoamNativeBridge.nativeTiltSteering(active?turn:0f);
+            tiltActive=active&&sent;
+            if(!sent&&!tiltBridgeWarned) {
+                tiltBridgeWarned=true;
+                android.util.Log.w("NFSU2","Analog tilt bridge unavailable; steering remains on touch controls");
+            }
+        } catch(LinkageError unavailable) {
+            tiltActive=false;
+            if(!tiltBridgeWarned) {
+                tiltBridgeWarned=true;
+                android.util.Log.w("NFSU2","Analog tilt requires the rebuilt native companion",unavailable);
+            }
+        }
+    }
     private void updateTiltSensor() {
-        if(tiltSensors==null)return;tiltSensors.unregisterListener(tiltListener);setTiltKeys(false,false);
+        if(tiltSensors==null)return;tiltSensors.unregisterListener(tiltListener);setTiltSteering(0f,false);
         if(foreground&&tiltEnabled&&tiltSensor!=null) {
             tiltCalibrate=true;tiltSensors.registerListener(tiltListener,tiltSensor,android.hardware.SensorManager.SENSOR_DELAY_GAME);
         }
+    }
+    private android.widget.SeekBar addTiltSlider(LinearLayout form,String title,float value,
+            float minimum,float step,int maximum,String unit) {
+        TextView label=new TextView(this);form.addView(label);
+        android.widget.SeekBar slider=new android.widget.SeekBar(this);
+        slider.setMax(maximum);slider.setProgress(Math.round((value-minimum)/step));
+        Runnable update=()->label.setText(String.format(java.util.Locale.ROOT,
+                step<1f?"%s: %.1f%s":"%s: %.0f%s",title,minimum+slider.getProgress()*step,unit));
+        slider.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
+            public void onStartTrackingTouch(android.widget.SeekBar bar) {}
+            public void onStopTrackingTouch(android.widget.SeekBar bar) {}
+            public void onProgressChanged(android.widget.SeekBar bar,int progress,boolean user) {update.run();}
+        });
+        update.run();form.addView(slider);return slider;
     }
     private void showTiltOptions() {
         if(tiltSensor==null) {Toast.makeText(this,"This device does not have an accelerometer",Toast.LENGTH_LONG).show();return;}
@@ -192,17 +209,18 @@ public final class GameActivity extends NativeActivity {
         LinearLayout form=new LinearLayout(this);form.setOrientation(LinearLayout.VERTICAL);form.setPadding(dp(24),dp(8),dp(24),dp(8));
         CheckBox enabled=new CheckBox(this);enabled.setText("Steer by tilting device");enabled.setChecked(tiltEnabled);form.addView(enabled);
         CheckBox invert=new CheckBox(this);invert.setText("Invert steering direction");invert.setChecked(tiltInvert);form.addView(invert);
-        TextView label=new TextView(this);label.setText("Sensitivity: "+tiltSensitivity+"×");form.addView(label);
-        android.widget.SeekBar sensitivity=new android.widget.SeekBar(this);sensitivity.setMax(30);sensitivity.setProgress(Math.round(tiltSensitivity*10)-10);form.addView(sensitivity);
-        sensitivity.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
-            public void onStartTrackingTouch(android.widget.SeekBar bar) {}public void onStopTrackingTouch(android.widget.SeekBar bar) {}
-            public void onProgressChanged(android.widget.SeekBar bar,int progress,boolean user) {label.setText("Sensitivity: "+((progress+10)/10f)+"×");}
-        });
-        TextView help=new TextView(this);help.setText("Hold the device in your playing position when applying. Tilting steers left/right; pedals remain on screen.");form.addView(help);
-        new AlertDialog.Builder(this).setTitle("Tilt Steering").setView(form)
+        android.widget.SeekBar deadzone=addTiltSlider(form,"Deadzone",tiltDeadzone,0f,0.5f,16,"°");
+        android.widget.SeekBar fullLock=addTiltSlider(form,"Full steering angle",tiltFullLock,10f,1f,50,"°");
+        android.widget.SeekBar curve=addTiltSlider(form,"Curve softness",tiltCurve*100f,0f,1f,100,"%");
+        TextView help=new TextView(this);help.setText("Inside the deadzone: straight. At the full steering angle: maximum steering. More softness gives gentler steering near the centre. Hold your playing position when calibrating.");form.addView(help);
+        android.widget.ScrollView scroll=new android.widget.ScrollView(this);scroll.addView(form);
+        new AlertDialog.Builder(this).setTitle("Tilt Steering").setView(scroll)
                 .setPositiveButton("Apply and calibrate",(dialog,which)->{
-                    tiltEnabled=enabled.isChecked();tiltInvert=invert.isChecked();tiltSensitivity=(sensitivity.getProgress()+10)/10f;
-                    options.edit().putBoolean("tilt.enabled",tiltEnabled).putBoolean("tilt.invert",tiltInvert).putFloat("tilt.sensitivity",tiltSensitivity).apply();
+                    tiltEnabled=enabled.isChecked();tiltInvert=invert.isChecked();
+                    tiltDeadzone=deadzone.getProgress()*0.5f;tiltFullLock=10f+fullLock.getProgress();tiltCurve=curve.getProgress()/100f;
+                    options.edit().putBoolean("tilt.enabled",tiltEnabled).putBoolean("tilt.invert",tiltInvert)
+                            .putFloat("tilt.deadzone_degrees",tiltDeadzone).putFloat("tilt.full_lock_degrees",tiltFullLock)
+                            .putFloat("tilt.curve",tiltCurve).apply();
                     updateTiltSensor();
                 }).setNegativeButton("Cancel",null).show();
     }
@@ -270,6 +288,8 @@ public final class GameActivity extends NativeActivity {
         AdhocRoamClient.nativeGamepadAxes(ids, modes);
         nativeGamepadDevices(ids);
         if(touchControls!=null)touchControls.setGamepadConnected(connected);
+        if(connected)setTiltSteering(0f,false);
+        physicalPadConnected=connected;
         nativeGamepadConnected(connected);
     }
     private final Runnable updateControlMode = new Runnable() {
@@ -462,10 +482,13 @@ public final class GameActivity extends NativeActivity {
         io.mininxd.nfsu2.net.NetLog.init(this);
         inputManager=(android.hardware.input.InputManager)getSystemService(INPUT_SERVICE);
         tiltSensors=(android.hardware.SensorManager)getSystemService(SENSOR_SERVICE);
-        tiltSensor=tiltSensors==null?null:tiltSensors.getDefaultSensor(android.hardware.Sensor.TYPE_ACCELEROMETER);
+        tiltSensor=tiltSensors==null?null:tiltSensors.getDefaultSensor(android.hardware.Sensor.TYPE_GRAVITY);
+        if(tiltSensor==null&&tiltSensors!=null)tiltSensor=tiltSensors.getDefaultSensor(android.hardware.Sensor.TYPE_ACCELEROMETER);
         android.content.SharedPreferences options=getSharedPreferences("touch_layouts_v1",MODE_PRIVATE);
         tiltEnabled=options.getBoolean("tilt.enabled",false);tiltInvert=options.getBoolean("tilt.invert",false);
-        tiltSensitivity=options.getFloat("tilt.sensitivity",1);
+        tiltDeadzone=Math.max(0f,Math.min(8f,options.getFloat("tilt.deadzone_degrees",2f)));
+        tiltFullLock=Math.max(10f,Math.min(60f,options.getFloat("tilt.full_lock_degrees",30f)));
+        tiltCurve=Math.max(0f,Math.min(1f,options.getFloat("tilt.curve",0.65f)));
         getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         try {
             getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
@@ -817,7 +840,7 @@ public final class GameActivity extends NativeActivity {
             if(touchControls!=null)touchControls.releaseAll();
             AdhocRoamClient.nativeGamepadAxes(null, null);
             javaPadStickActive = false;
-            setTiltKeys(false,false);
+            setTiltSteering(0f,false);
             if(diagnosticOverlay!=null)diagnosticOverlay.hide();
         }
         if(focused){
