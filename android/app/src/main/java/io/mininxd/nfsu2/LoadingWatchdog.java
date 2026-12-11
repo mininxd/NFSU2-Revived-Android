@@ -91,11 +91,12 @@ final class LoadingWatchdog {
     }
 
     static final class State {
-        static final long TIMEOUT_MS = 30_000;
+        static final long TIMEOUT_MS = 15_000;
         private long lastTick;
         private long lastFrameAt;
         private long transitionSince = -1;
-        private boolean reported;
+        private boolean reportedNoFrames;
+        private boolean reportedLoading;
         int flow = -1;
 
         State(long startedAt) {
@@ -108,29 +109,29 @@ final class LoadingWatchdog {
             if (hasNewFrame) {
                 lastTick = tick;
                 lastFrameAt = now;
+                reportedNoFrames = false;
                 flow = (int) (sample & 255);
                 if (isTransition(flow)) {
                     if (transitionSince < 0) transitionSince = now;
                 } else {
                     transitionSince = -1;
-                    reported = false;
+                    reportedLoading = false;
                 }
             }
 
-            if (reported) return null;
             long idle = now - lastFrameAt;
-            long loading = transitionSince < 0 ? 0 : now - transitionSince;
-            String result;
             if (idle >= TIMEOUT_MS) {
-                result = "No new guest frame callback for " + idle / 1000 + " seconds";
-            } else if (loading >= TIMEOUT_MS) {
-                result = "Guest loading transition active for " + loading / 1000
-                        + " seconds. Last frame callback " + idle / 1000 + " seconds ago";
-            } else {
-                return null;
+                if (reportedNoFrames) return null;
+                reportedNoFrames = true;
+                return "No new guest frame callback for " + idle / 1000 + " seconds";
             }
-            reported = true;
-            return result;
+            long loading = transitionSince < 0 ? 0 : now - transitionSince;
+            if (loading >= TIMEOUT_MS && !reportedLoading) {
+                reportedLoading = true;
+                return "Guest loading transition active for " + loading / 1000
+                        + " seconds. Last frame callback " + idle / 1000 + " seconds ago";
+            }
+            return null;
         }
     }
 }
