@@ -10,6 +10,7 @@ import android.os.Process;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -105,6 +106,14 @@ final class Diagnostics {
             byte[] haltBytes = GameLog.getHaltLogBytes(context);
             if (haltBytes != null && haltBytes.length > 0) {
                 add(zip, "halt_log.txt", haltBytes);
+            }
+            for (String name : new String[]{LoadingWatchdog.STALL_FILE, LoadingWatchdog.CHECKPOINT_FILE}) {
+                File loadingLog = new File(context.getFilesDir(), name);
+                if (loadingLog.isFile()) {
+                    try (InputStream input = new FileInputStream(loadingLog)) {
+                        add(zip, name, readLimited(input));
+                    }
+                }
             }
             ActivityManager manager = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
             if (Build.VERSION.SDK_INT >= 30 && manager != null) addExitInfo(zip, manager, context);
@@ -302,7 +311,8 @@ final class Diagnostics {
                 info.append(new Date(exit.getTimestamp())).append(' ').append(exit.getProcessName())
                         .append(" reason=").append(exit.getReason()).append(" status=").append(exit.getStatus())
                         .append(" description=").append(exit.getDescription()).append('\n');
-                if (!traceAdded && (exit.getReason() == ApplicationExitInfo.REASON_CRASH_NATIVE
+                if (!traceAdded && exit.getProcessName().endsWith(":game")
+                        && (exit.getReason() == ApplicationExitInfo.REASON_CRASH_NATIVE
                         || exit.getReason() == ApplicationExitInfo.REASON_ANR)) {
                     try (InputStream trace = exit.getTraceInputStream()) {
                         if (trace != null) {

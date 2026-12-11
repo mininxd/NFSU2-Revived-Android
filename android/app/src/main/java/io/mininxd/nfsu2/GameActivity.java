@@ -860,7 +860,13 @@ public final class GameActivity extends NativeActivity {
         }
         if (hold) lanBroadcasts.acquire(); else lanBroadcasts.release();
     }
+    private LoadingWatchdog loadingWatchdog;
+
     @Override protected void onPause() {
+        if (loadingWatchdog != null) {
+            loadingWatchdog.close();
+            loadingWatchdog = null;
+        }
         foreground=false;
         stopCompanionTicker();
         holdLanBroadcasts(false);
@@ -877,6 +883,7 @@ public final class GameActivity extends NativeActivity {
     @Override protected void onResume() {
         super.onResume();
         foreground=true;
+        loadingWatchdog = new LoadingWatchdog(getApplicationContext());
         GpuClockGovernor.resume();
         requestGameAudioFocus();
         startCompanionTicker();

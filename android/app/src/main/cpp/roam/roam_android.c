@@ -4912,11 +4912,32 @@ static void lobby_frame_tick(void) {
     }
 }
 
+// Publish a single snapshot from the guest thread. The watchdog never reads guest memory.
+static _Atomic uint64_t s_loading_sample = 0;
+
+static void publish_loading_sample(void) {
+    const uint32_t flow = rh_mem_committed(0x008654a4u, 4) ? MR32(0x008654a4u) : 0xffu;
+    const uint32_t car_busy = rh_mem_committed(0x008a329cu, 4) && MR32(0x008a329cu) != 0;
+    const uint32_t stream_phase = rh_mem_committed(0x0088ec68u, 4) ? MR32(0x0088ec68u) : 0xffu;
+    const uint64_t tick = (atomic_load_explicit(&s_loading_sample, memory_order_relaxed) >> 32) + 1;
+    const uint64_t sample = (tick << 32) | ((stream_phase & 0xffu) << 16)
+        | (car_busy << 8) | (flow & 0xffu);
+    atomic_store_explicit(&s_loading_sample, sample, memory_order_relaxed);
+}
+
+JNIEXPORT jlong JNICALL Java_io_mininxd_nfsu2_net_RoamNativeBridge_nativeLoadingSample(
+        JNIEnv *env, jclass clazz) {
+    (void)env;
+    (void)clazz;
+    return (jlong)atomic_load_explicit(&s_loading_sample, memory_order_relaxed);
+}
+
 static _Atomic int s_tick_in_progress = 0;
 __attribute__((visibility("default"))) void nfs_roam_frame_tick(void) {
     if (!roam_android_init_symbols() || !g_p_esp || !*g_p_esp) return;
     roam_android_protect_guest_null_page();
     if (atomic_exchange(&s_tick_in_progress, 1) != 0) return;
+    publish_loading_sample();
     pace_frame();
     static int s_perf_bound = 0;
     if (!s_perf_bound || (g_frame_count % 300) == 0) {
