@@ -4912,8 +4912,88 @@ static void lobby_frame_tick(void) {
     }
 }
 
-// Publish a single snapshot from the guest thread. The watchdog never reads guest memory.
+// Publish the counters and a bounded memory sample from the guest thread.
 static _Atomic uint64_t s_loading_sample = 0;
+
+static const struct {
+    const char *name;
+    uint32_t va;
+    size_t bytes;
+} loading_ranges[] = {
+    {"game flow", 0x008654a4u, 16},
+    {"car loader", 0x008a3288u, 96},
+    {"track streamer phase", 0x0088ec68u, 32},
+};
+#define LOADING_RANGE_COUNT (sizeof(loading_ranges) / sizeof(loading_ranges[0]))
+
+static pthread_mutex_t s_loading_memory_mutex = PTHREAD_MUTEX_INITIALIZER;
+static struct LoadingMemory {
+    uintptr_t base;
+    uint64_t tick;
+    unsigned valid;
+    uint32_t words[LOADING_RANGE_COUNT][24];
+} s_loading_memory;
+
+static void cache_loading_memory(uint64_t tick) {
+    if (pthread_mutex_trylock(&s_loading_memory_mutex) != 0) return;
+    s_loading_memory.base = g_p_mem_base ? (uintptr_t)*g_p_mem_base : 0;
+    s_loading_memory.tick = tick;
+    s_loading_memory.valid = 0;
+    for (size_t i = 0; i < LOADING_RANGE_COUNT; ++i) {
+        if (rh_mem_committed(loading_ranges[i].va, loading_ranges[i].bytes)) {
+            memcpy(s_loading_memory.words[i], GPTR(loading_ranges[i].va), loading_ranges[i].bytes);
+            s_loading_memory.valid |= 1u << i;
+        }
+    }
+    pthread_mutex_unlock(&s_loading_memory_mutex);
+}
+
+JNIEXPORT jstring JNICALL Java_io_mininxd_nfsu2_net_RoamNativeBridge_nativeLoadingMemory(
+        JNIEnv *env, jclass clazz) {
+    (void)clazz;
+    struct LoadingMemory sample;
+    if (pthread_mutex_trylock(&s_loading_memory_mutex) != 0)
+        return (*env)->NewStringUTF(env, "Guest memory sample busy\n");
+    sample = s_loading_memory;
+    pthread_mutex_unlock(&s_loading_memory_mutex);
+    if (!sample.base) return (*env)->NewStringUTF(env, "No guest memory sample yet\n");
+
+    char *report = NULL;
+    size_t report_size = 0;
+    FILE *output = open_memstream(&report, &report_size);
+    if (!output) return NULL;
+    fprintf(output, "Last render-thread sample at tick %llu\n", (unsigned long long)sample.tick);
+    int fd = open("/proc/self/mem", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) fprintf(output, "Live self-memory access unavailable (errno %d)\n", errno);
+    for (size_t i = 0; i < LOADING_RANGE_COUNT; ++i) {
+        fprintf(output, "%s at guest 0x%08x\n", loading_ranges[i].name, loading_ranges[i].va);
+        if (!(sample.valid & (1u << i))) {
+            fputs("  Region unavailable on last render-thread sample\n", output);
+            continue;
+        }
+        size_t words = loading_ranges[i].bytes / sizeof(uint32_t);
+        fputs("  Last frame:", output);
+        for (size_t n = 0; n < words; ++n) fprintf(output, " %08x", sample.words[i][n]);
+        fputc('\n', output);
+        if (fd >= 0) {
+            uint32_t live[24];
+            ssize_t count = pread(fd, live, loading_ranges[i].bytes,
+                                  (off_t)(sample.base + loading_ranges[i].va));
+            if (count == (ssize_t)loading_ranges[i].bytes) {
+                fputs("  Live:", output);
+                for (size_t n = 0; n < words; ++n) fprintf(output, " %08x", live[n]);
+                fputc('\n', output);
+            } else {
+                fprintf(output, "  Live read returned %zd (errno %d)\n", count, count < 0 ? errno : 0);
+            }
+        }
+    }
+    if (fd >= 0) close(fd);
+    fclose(output);
+    jstring result = report ? (*env)->NewStringUTF(env, report) : NULL;
+    free(report);
+    return result;
+}
 
 static void publish_loading_sample(void) {
     const uint32_t flow = rh_mem_committed(0x008654a4u, 4) ? MR32(0x008654a4u) : 0xffu;
@@ -4923,6 +5003,7 @@ static void publish_loading_sample(void) {
     const uint64_t sample = (tick << 32) | ((stream_phase & 0xffu) << 16)
         | (car_busy << 8) | (flow & 0xffu);
     atomic_store_explicit(&s_loading_sample, sample, memory_order_relaxed);
+    if (tick == 1 || (tick & 15u) == 0) cache_loading_memory(tick);
 }
 
 JNIEXPORT jlong JNICALL Java_io_mininxd_nfsu2_net_RoamNativeBridge_nativeLoadingSample(
