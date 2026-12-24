@@ -33,6 +33,12 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
+      - name: Test tilt steering mapping
+        run: |
+          mkdir -p /tmp/nfsu2-tilt-tests
+          javac -d /tmp/nfsu2-tilt-tests android/app/src/main/java/io/mininxd/nfsu2/TiltSteering.java tests/TiltSteeringTest.java
+          java -cp /tmp/nfsu2-tilt-tests io.mininxd.nfsu2.TiltSteeringTest
+
       - name: Extract Prebuilt Game Native Libraries
         run: |
           mkdir -p android/app/src/main/jniLibs/arm64-v8a

@@ -5248,6 +5248,26 @@ JNIEXPORT void JNICALL Java_io_mininxd_nfsu2_net_RoamNativeBridge_nativeRoamSay(
 static void roam_install_gamepad_hooks(uintptr_t base);
 static uintptr_t roam_find_nfsu2_base(void *h);
 
+JNIEXPORT jboolean JNICALL Java_io_mininxd_nfsu2_net_RoamNativeBridge_nativeTiltSteering(
+        JNIEnv *env, jclass clazz, jfloat steering) {
+    (void)env; (void)clazz;
+    typedef void (*set_pad_fn)(const float *, uint32_t, int, int);
+    static set_pad_fn set_pad;
+    if (!set_pad) {
+        void *h = dlopen("libnfsu2_android.so", RTLD_NOLOAD | RTLD_NOW);
+        if (!h) return JNI_FALSE;
+        set_pad = (set_pad_fn)dlsym(h, "_Z11setGuestPadPKfjii");
+        dlclose(h);
+    }
+    if (!set_pad) return JNI_FALSE;
+    if (!isfinite(steering)) steering = 0.f;
+    if (steering < -1.f) steering = -1.f;
+    if (steering > 1.f) steering = 1.f;
+    const float axes[6] = {steering, 0.f, 0.f, 0.f, 0.f, 0.f};
+    set_pad(axes, 0u, 0, 0);
+    return JNI_TRUE;
+}
+
 JNIEXPORT void JNICALL Java_io_mininxd_nfsu2_net_RoamNativeBridge_nativeRoamStick(
         JNIEnv *env, jclass clazz, jfloat x, jfloat y) {
     (void)env; (void)clazz;
