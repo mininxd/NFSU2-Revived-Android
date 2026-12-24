@@ -58,7 +58,7 @@ void hiddenraces_frame_tick(void) {
 }
 
 /* Extra Options (ExOpts Team) Memory Patches & Dumb AI (AutoPilot) Hack */
-void extraoptions_init_patches(void) {
+void extraoptions_init_patches(int all_regional_cars) {
     if (!rh_mem_committed(0x00400000u, 0x1000)) return;
 
     // Optical drive / Disc 2 bypass
@@ -106,26 +106,29 @@ void extraoptions_init_patches(void) {
     if (rh_mem_committed(0x004B3E14u, 1)) MR8(0x004B3E14u) = 0xEB;
     if (rh_mem_committed(0x004B3903u, 1)) MR8(0x004B3903u) = 0xEB;
 
-    // Regional Cars (Peugeot 106 & Opel Corsa unlocked on NTSC)
-    if (rh_mem_committed(0x007F7C48u, 16)) {
-        MR32(0x007F7C48u) = 0xFFFFFFFFu; // CORSA
-        MR32(0x007F7C4Cu) = 0xFFFFFFFFu; // PEUGOT106
-        MR32(0x007F7C50u) = 0xFFFFFFFFu; // CIVIC
-        MR32(0x007F7C54u) = 0xFFFFFFFFu; // RSX
-    }
-    // Quick Race car select loop limit: 0x1C (28 cars, includes 106 & Corsa)
-    if (rh_mem_committed(0x004FEB9Du, 1)) {
-        MR8(0x004FEB9Du) = 0x1C;
-    }
-    // Career mode starter cars count (adds 106 and Corsa into car lot)
-    if (rh_mem_committed(0x007F6DBEu, 2)) {
-        MR8(0x007F6DBEu) = 0x07;
-        MR8(0x007F6DBFu) = 0x06;
-    }
-    // Profile regional cars unlock flag at 0x00532908: mov eax, 1 (b8 01 00 00 00)
-    if (rh_mem_committed(0x00532908u, 5)) {
-        MR8(0x00532908u) = 0xB8;
-        MR32(0x00532909u) = 0x00000001;
+    // Keep the original SKU exclusions when a regional car pack is missing.
+    if (all_regional_cars) {
+        // Regional Cars (Peugeot 106 & Opel Corsa unlocked on NTSC)
+        if (rh_mem_committed(0x007F7C48u, 16)) {
+            MR32(0x007F7C48u) = 0xFFFFFFFFu; // CORSA
+            MR32(0x007F7C4Cu) = 0xFFFFFFFFu; // PEUGOT106
+            MR32(0x007F7C50u) = 0xFFFFFFFFu; // CIVIC
+            MR32(0x007F7C54u) = 0xFFFFFFFFu; // RSX
+        }
+        // Quick Race car select loop limit: 0x1C (28 cars, includes 106 & Corsa)
+        if (rh_mem_committed(0x004FEB9Du, 1)) {
+            MR8(0x004FEB9Du) = 0x1C;
+        }
+        // Career mode starter cars count (adds 106 and Corsa into car lot)
+        if (rh_mem_committed(0x007F6DBEu, 2)) {
+            MR8(0x007F6DBEu) = 0x07;
+            MR8(0x007F6DBFu) = 0x06;
+        }
+        // Profile regional cars unlock flag at 0x00532908: mov eax, 1 (b8 01 00 00 00)
+        if (rh_mem_committed(0x00532908u, 5)) {
+            MR8(0x00532908u) = 0xB8;
+            MR32(0x00532909u) = 0x00000001;
+        }
     }
 
     // Unlock all customization parts at start
@@ -150,12 +153,12 @@ void extraoptions_set_dumb_ai(int dumb_ai) {
     g_dumb_ai = dumb_ai;
 }
 
-void extraoptions_frame_tick(void) {
+void extraoptions_frame_tick(int all_regional_cars) {
     static int s_patches_inited = 0;
     if (!s_patches_inited) {
         if (rh_mem_committed(0x00400000u, 0x1000)) {
             s_patches_inited = 1;
-            extraoptions_init_patches();
+            extraoptions_init_patches(all_regional_cars);
         }
     }
 

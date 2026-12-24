@@ -1156,7 +1156,6 @@ public final class LauncherActivity extends Activity {
                 .putExtra("minimapTop", GameOptions.get(this, GameOptions.MINIMAP).equals("top"))
                 .putExtra("backBuffers", 2)        // default latency (hidden option)
                 .putExtra("cpuTextures", false)    // default GPU textures (hidden option)
-                .putExtra("region", GameOptions.regionCode(this))
                 .putExtra("speedometer", GameOptions.speedometerPosition(this))
                 .putExtra("consolePad", GameOptions.isConsolePad(this))
                 .putExtra("onlineServer", GameOptions.onlineServer(this))

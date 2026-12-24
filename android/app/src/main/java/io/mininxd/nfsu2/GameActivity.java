@@ -4,6 +4,7 @@ import java.io.File;
 import android.app.NativeActivity;
 import android.os.Build;
 import android.os.Environment;
+import io.mininxd.nfsu2.net.RoamNativeBridge;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
@@ -375,11 +376,6 @@ public final class GameActivity extends NativeActivity {
     }
     private static void nativeBackBuffers(int count) { com.nfsu2.androidevolved.GameActivity.nativeBackBuffers(count); }
     private static void nativeCpuTextures(boolean enabled) { com.nfsu2.androidevolved.GameActivity.nativeCpuTextures(enabled); }
-    // Older libnfsu2_android.so builds have no region switch: keep the game's region.
-    private static void nativeRegion(int region) {
-        try { com.nfsu2.androidevolved.GameActivity.nativeRegion(region); }
-        catch (UnsatisfiedLinkError missing) { android.util.Log.w("NFSU2", "Region option needs a newer libnfsu2_android.so"); }
-    }
     private static void nativeGpuDriver(String hooks, String temp, String directory, String library) {
         try {
             com.nfsu2.androidevolved.GameActivity.nativeGpuDriver(hooks, temp, directory, library);
@@ -445,7 +441,11 @@ public final class GameActivity extends NativeActivity {
         try {
             android.system.Os.setenv("NFSU2_DATA_DIR", earlyGameRoot, true);
         } catch (Throwable ignored) {}
-        io.mininxd.nfsu2.net.RoamNativeBridge.setGameDataDir(earlyGameRoot);
+        RegionAssets regionalAssets = new RegionAssets(new File(earlyGameRoot));
+        int requestedRegion = preLaunch != null && preLaunch.hasExtra("region")
+                ? preLaunch.getIntExtra("region", RegionAssets.AUTO) : GameOptions.preferredRegion(this);
+        RoamNativeBridge.configureRegion(regionalAssets.resolve(requestedRegion), regionalAssets.cars);
+        RoamNativeBridge.setGameDataDir(earlyGameRoot);
         try {
             String backend = preLaunch != null ? preLaunch.getStringExtra("graphicsBackend") : null;
             if (backend == null || "auto".equalsIgnoreCase(backend)) backend = GameOptions.getEffectiveGraphicsBackend(this);
@@ -619,7 +619,6 @@ public final class GameActivity extends NativeActivity {
         nativeGamepadLayout(launch.getBooleanExtra("consolePad", GameOptions.isConsolePad(this)));
         nativeBackBuffers(launch.getIntExtra("backBuffers", 2));
         nativeCpuTextures(launch.getBooleanExtra("cpuTextures", false));
-        nativeRegion(launch.getIntExtra("region", GameOptions.regionCode(this)));
         String[] loader = launch.getStringArrayExtra("driverLoader");
         if (loader == null || loader.length != 4) loader = GpuDrivers.loaderArguments(this);
         nativeGpuDriver(loader[0], loader[1], loader[2], loader[3]);

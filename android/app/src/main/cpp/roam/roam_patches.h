@@ -6,9 +6,9 @@ extern "C" {
 #endif
 
 void hiddenraces_frame_tick(void);
-void extraoptions_init_patches(void);
+void extraoptions_init_patches(int all_regional_cars);
 void extraoptions_set_dumb_ai(int dumb_ai);
-void extraoptions_frame_tick(void);
+void extraoptions_frame_tick(int all_regional_cars);
 void menusize_frame_tick(void);
 
 void garage_frame_tick(void);
