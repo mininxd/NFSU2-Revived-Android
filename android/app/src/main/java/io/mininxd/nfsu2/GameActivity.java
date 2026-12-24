@@ -168,9 +168,11 @@ public final class GameActivity extends NativeActivity {
             }
             float turn = safeTiltProcess(horizontal, tiltSensitivity, tiltInvert, 0.04f);
             if(!foreground||!hasWindowFocus()||!tiltEnabled||touchControls==null||!touchControls.isDriving()) {setTiltKeys(false,false);return;}
-            setTiltKeys(turn < -0.15f, turn > 0.15f);
+            if (!touchStickOwnsSteering) setTiltKeys(turn < -0.15f, turn > 0.15f);
         }
     };
+    private boolean touchStickOwnsSteering;
+    private boolean touchSteeringBridgeMissing;
     private int keyLeft = 0xcb;
     private int keyRight = 0xcd;
 
@@ -180,6 +182,20 @@ public final class GameActivity extends NativeActivity {
     }
     private void setTouchKey(int scan,boolean down) {touchKeys[scan]=down;sendCombinedKey(scan);}
     private void setTiltKeys(boolean left,boolean right) {tiltLeft=left;tiltRight=right;sendCombinedKey(keyLeft);sendCombinedKey(keyRight);}
+    private boolean setTouchStick(float steering, boolean held) {
+        if (touchSteeringBridgeMissing) return false;
+        boolean sent;
+        try {
+            sent = io.mininxd.nfsu2.net.RoamNativeBridge.nativeTouchSteering(held ? steering : 0f);
+        } catch (UnsatisfiedLinkError unavailable) {
+            touchSteeringBridgeMissing = true;
+            sent = false;
+        }
+        touchStickOwnsSteering = held && sent;
+        if (touchStickOwnsSteering) setTiltKeys(false, false);
+        return sent;
+    }
+
     private void updateTiltSensor() {
         if(tiltSensors==null)return;tiltSensors.unregisterListener(tiltListener);setTiltKeys(false,false);
         if(foreground&&tiltEnabled&&tiltSensor!=null) {
@@ -636,7 +652,7 @@ public final class GameActivity extends NativeActivity {
         statusWindow = new PopupWindow(status, ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT, false);
         statusWindow.setTouchable(false);
-        touchControls = new RacingControlsView(this, this::setTouchKey, this::showTextInput,this::showTiltOptions,this::showFrameLimitOptions);
+        touchControls = new RacingControlsView(this, this::setTouchKey, this::showTextInput,this::showTiltOptions,this::showFrameLimitOptions, this::setTouchStick);
         touchControls.setPointer(GameActivity::nativePointer);
         touchControls.setPointerMiddle(GameActivity::nativePointerMiddle);
         touchControls.setOnEditingChangeListener(editing -> {
