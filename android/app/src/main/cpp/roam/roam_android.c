@@ -4912,11 +4912,115 @@ static void lobby_frame_tick(void) {
     }
 }
 
+// Publish the counters and a bounded memory sample from the guest thread.
+static _Atomic uint64_t s_loading_sample = 0;
+#include "loading_trace.inc"
+
+static const struct {
+    const char *name;
+    uint32_t va;
+    size_t bytes;
+} loading_ranges[] = {
+    {"game flow", 0x008654a4u, 16},
+    {"car loader", 0x008a3288u, 112},
+    {"track streamer phase", 0x0088ec68u, 32},
+};
+#define LOADING_RANGE_COUNT (sizeof(loading_ranges) / sizeof(loading_ranges[0]))
+
+static pthread_mutex_t s_loading_memory_mutex = PTHREAD_MUTEX_INITIALIZER;
+static struct LoadingMemory {
+    uintptr_t base;
+    uint64_t tick;
+    unsigned valid;
+    uint32_t words[LOADING_RANGE_COUNT][28];
+} s_loading_memory;
+
+static void cache_loading_memory(uint64_t tick) {
+    if (pthread_mutex_trylock(&s_loading_memory_mutex) != 0) return;
+    s_loading_memory.base = g_p_mem_base ? (uintptr_t)*g_p_mem_base : 0;
+    s_loading_memory.tick = tick;
+    s_loading_memory.valid = 0;
+    for (size_t i = 0; i < LOADING_RANGE_COUNT; ++i) {
+        if (rh_mem_committed(loading_ranges[i].va, loading_ranges[i].bytes)) {
+            memcpy(s_loading_memory.words[i], GPTR(loading_ranges[i].va), loading_ranges[i].bytes);
+            s_loading_memory.valid |= 1u << i;
+        }
+    }
+    pthread_mutex_unlock(&s_loading_memory_mutex);
+}
+
+JNIEXPORT jstring JNICALL Java_io_mininxd_nfsu2_net_RoamNativeBridge_nativeLoadingMemory(
+        JNIEnv *env, jclass clazz) {
+    (void)clazz;
+    struct LoadingMemory sample;
+    if (pthread_mutex_trylock(&s_loading_memory_mutex) != 0)
+        return (*env)->NewStringUTF(env, "Guest memory sample busy\n");
+    sample = s_loading_memory;
+    pthread_mutex_unlock(&s_loading_memory_mutex);
+    if (!sample.base) return (*env)->NewStringUTF(env, "No guest memory sample yet\n");
+
+    char *report = NULL;
+    size_t report_size = 0;
+    FILE *output = open_memstream(&report, &report_size);
+    if (!output) return NULL;
+    fprintf(output, "Last render-thread sample at tick %llu\n", (unsigned long long)sample.tick);
+    int fd = open("/proc/self/mem", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) fprintf(output, "Live self-memory access unavailable (errno %d)\n", errno);
+    for (size_t i = 0; i < LOADING_RANGE_COUNT; ++i) {
+        fprintf(output, "%s at guest 0x%08x\n", loading_ranges[i].name, loading_ranges[i].va);
+        if (!(sample.valid & (1u << i))) {
+            fputs("  Region unavailable on last render-thread sample\n", output);
+            continue;
+        }
+        size_t words = loading_ranges[i].bytes / sizeof(uint32_t);
+        fputs("  Last frame:", output);
+        for (size_t n = 0; n < words; ++n) fprintf(output, " %08x", sample.words[i][n]);
+        fputc('\n', output);
+        if (fd >= 0) {
+            uint32_t live[28];
+            ssize_t count = pread(fd, live, loading_ranges[i].bytes,
+                                  (off_t)(sample.base + loading_ranges[i].va));
+            if (count == (ssize_t)loading_ranges[i].bytes) {
+                fputs("  Live:", output);
+                for (size_t n = 0; n < words; ++n) fprintf(output, " %08x", live[n]);
+                fputc('\n', output);
+            } else {
+                fprintf(output, "  Live read returned %zd (errno %d)\n", count, count < 0 ? errno : 0);
+            }
+        }
+    }
+    if (fd >= 0) close(fd);
+    fclose(output);
+    jstring result = report ? (*env)->NewStringUTF(env, report) : NULL;
+    free(report);
+    return result;
+}
+
+static void publish_loading_sample(void) {
+    const uint32_t flow = rh_mem_committed(0x008654a4u, 4) ? MR32(0x008654a4u) : 0xffu;
+    const uint32_t car_busy = rh_mem_committed(0x008a329cu, 4) && MR32(0x008a329cu) != 0;
+    const uint32_t stream_phase = rh_mem_committed(0x0088ec68u, 4) ? MR32(0x0088ec68u) : 0xffu;
+    const uint64_t tick = (atomic_load_explicit(&s_loading_sample, memory_order_relaxed) >> 32) + 1;
+    const uint64_t sample = (tick << 32) | ((stream_phase & 0xffu) << 16)
+        | (car_busy << 8) | (flow & 0xffu);
+    atomic_store_explicit(&s_loading_sample, sample, memory_order_relaxed);
+    trace_loading_state(flow, car_busy, stream_phase);
+    if (tick == 1 || (tick & 15u) == 0) cache_loading_memory(tick);
+}
+
+JNIEXPORT jlong JNICALL Java_io_mininxd_nfsu2_net_RoamNativeBridge_nativeLoadingSample(
+        JNIEnv *env, jclass clazz) {
+    (void)env;
+    (void)clazz;
+    return (jlong)atomic_load_explicit(&s_loading_sample, memory_order_relaxed);
+}
+
 static _Atomic int s_tick_in_progress = 0;
 __attribute__((visibility("default"))) void nfs_roam_frame_tick(void) {
     if (!roam_android_init_symbols() || !g_p_esp || !*g_p_esp) return;
     roam_android_protect_guest_null_page();
     if (atomic_exchange(&s_tick_in_progress, 1) != 0) return;
+    publish_loading_sample();
     pace_frame();
     static int s_perf_bound = 0;
     if (!s_perf_bound || (g_frame_count % 300) == 0) {
@@ -5974,13 +6078,15 @@ static int hook_fs_open_2(const char *path, int flags) {
         for (int v = 0; v < 2; v++) {
             if (fs_alt_speed2_exe(p, v, alt, sizeof alt)) {
                 fd = s_orig_fs_open_2(alt, flags);
-                if (fd >= 0) return fd;
+                if (fd >= 0) { trace_open(alt, fd, 0); return fd; }
             }
         }
     }
+    int result_errno = errno;
+    trace_open(p, fd, result_errno);
+    errno = result_errno;
     return fd;
 }
-
 static int hook_fs_open(const char *path, int flags, ...) {
     mode_t mode = 0;
     int has_mode = (flags & O_CREAT) != 0;
@@ -6000,13 +6106,15 @@ static int hook_fs_open(const char *path, int flags, ...) {
         for (int v = 0; v < 2; v++) {
             if (fs_alt_speed2_exe(p, v, alt, sizeof alt)) {
                 fd = s_orig_fs_open(alt, flags);
-                if (fd >= 0) return fd;
+                if (fd >= 0) { trace_open(alt, fd, 0); return fd; }
             }
         }
     }
+    int result_errno = errno;
+    trace_open(p, fd, result_errno);
+    errno = result_errno;
     return fd;
 }
-
 static ssize_t hook_fs_readlink(const char *path, char *out, size_t bufsiz) {
     char buf[PATH_MAX];
     return s_orig_fs_readlink(fs_remap_path(path, buf, sizeof buf, NULL), out, bufsiz);
@@ -6165,6 +6273,7 @@ static void install_fs_redirect_hooks(void) {
         }
     }
     if (patched > 0) {
+        install_loading_trace_hooks(h, lib_base, (size_t)page_sz);
         atomic_store(&s_fs_hooks_installed, 1);
         __android_log_print(ANDROID_LOG_INFO, "NFSU2-Hook",
             "Installed %d libc FS path-redirect GOT hooks on libnfsu2_android.so", patched);

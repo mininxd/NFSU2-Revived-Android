@@ -10,6 +10,7 @@ import android.os.Process;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -105,6 +106,15 @@ final class Diagnostics {
             byte[] haltBytes = GameLog.getHaltLogBytes(context);
             if (haltBytes != null && haltBytes.length > 0) {
                 add(zip, "halt_log.txt", haltBytes);
+            }
+            for (String name : new String[]{LoadingWatchdog.STALL_FILE, LoadingWatchdog.CHECKPOINT_FILE,
+                    LoadingWatchdog.TIMELINE_FILE, LoadingWatchdog.TRACE_FILE, LoadingWatchdog.PREVIOUS_TRACE_FILE}) {
+                File loadingLog = new File(context.getFilesDir(), name);
+                if (loadingLog.isFile()) {
+                    try (InputStream input = new FileInputStream(loadingLog)) {
+                        add(zip, name, readLimited(input));
+                    }
+                }
             }
             ActivityManager manager = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
             if (Build.VERSION.SDK_INT >= 30 && manager != null) addExitInfo(zip, manager, context);
@@ -272,12 +282,28 @@ final class Diagnostics {
     }
 
     /** This app's main and crash log buffers (all processes of our uid); lines = 0 for the whole buffer. */
+    static String loadingLogSince(long startMillis) {
+        String since = new SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US).format(new Date(startMillis));
+        try {
+            return new String(readLogcat(0, since, "--pid=" + Process.myPid()), StandardCharsets.UTF_8);
+        } catch (IOException error) {
+            return error.toString();
+        }
+    }
+
     private static byte[] logcat(int lines, String... filters) throws IOException {
+        return readLogcat(lines, null, filters);
+    }
+
+    private static byte[] readLogcat(int lines, String since, String... filters) throws IOException {
         java.lang.Process process = null;
         try {
             List<String> command = new java.util.ArrayList<>(Arrays.asList("logcat", "-d", "-b", "main", "-b", "system", "-b", "crash",
                     "-v", "threadtime", "--uid=" + Process.myUid()));
-            if (lines > 0) { command.add("-t"); command.add(String.valueOf(lines)); }
+            if (since != null || lines > 0) {
+                command.add("-t");
+                command.add(since != null ? since : String.valueOf(lines));
+            }
             command.addAll(Arrays.asList(filters));
             // Android 11's logcat has no --uid (the report came back empty); an app only reads
             // its own uid's log there anyway.
@@ -302,7 +328,8 @@ final class Diagnostics {
                 info.append(new Date(exit.getTimestamp())).append(' ').append(exit.getProcessName())
                         .append(" reason=").append(exit.getReason()).append(" status=").append(exit.getStatus())
                         .append(" description=").append(exit.getDescription()).append('\n');
-                if (!traceAdded && (exit.getReason() == ApplicationExitInfo.REASON_CRASH_NATIVE
+                if (!traceAdded && exit.getProcessName().endsWith(":game")
+                        && (exit.getReason() == ApplicationExitInfo.REASON_CRASH_NATIVE
                         || exit.getReason() == ApplicationExitInfo.REASON_ANR)) {
                     try (InputStream trace = exit.getTraceInputStream()) {
                         if (trace != null) {
