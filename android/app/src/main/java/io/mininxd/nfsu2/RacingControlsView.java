@@ -37,6 +37,7 @@ import java.util.HashMap;
  */
 final class RacingControlsView extends View {
     interface Keys { void set(int scan, boolean down); }
+    interface Stick { boolean set(float steering, boolean held); }
     /** Touches outside every control drive the game's mouse: x/y as fractions of the view, phase 0 down, 1 move, 2 up. */
     interface Pointer { void touch(float x, float y, int phase); }
 
@@ -299,6 +300,8 @@ final class RacingControlsView extends View {
     private final Runnable textInput;
     private final Runnable configureTilt;
     private final Runnable configureFrameLimit;
+    private final Stick stick;
+    private boolean analogStickActive;
     private String style;
 
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -438,7 +441,7 @@ final class RacingControlsView extends View {
         }
     }
 
-    RacingControlsView(Context context, Keys keys, Runnable textInput, Runnable configureTilt, Runnable configureFrameLimit) {
+    RacingControlsView(Context context, Keys keys, Runnable textInput, Runnable configureTilt, Runnable configureFrameLimit, Stick stick) {
         super(context);
         this.keys = keys;
         this.textInput = textInput;
@@ -446,6 +449,7 @@ final class RacingControlsView extends View {
         this.style = layouts.getString("style", "classic");
         this.configureTilt = configureTilt;
         this.configureFrameLimit = configureFrameLimit;
+        this.stick = stick;
 
         try {
             int resId = getResources().getIdentifier("nitro", "drawable", getContext().getPackageName());
@@ -1795,6 +1799,8 @@ final class RacingControlsView extends View {
                 }
             } else if (c.scan == STICK) {
                 c.steering = 0;
+                if (analogStickActive) stick.set(0f, false);
+                analogStickActive = false;
                 keys.set(keyLeft, false);
                 keys.set(keyRight, false);
             }
@@ -1803,8 +1809,9 @@ final class RacingControlsView extends View {
 
     private void steer(Control c, float x) {
         c.steering = safeCalculateSCurve(x, c.area.centerX(), c.area.width() / 2f, scale, 0.04f);
-        keys.set(keyLeft, c.steering < -0.18f);
-        keys.set(keyRight, c.steering > 0.18f);
+        analogStickActive = !gamepadConnected && stick.set(c.steering, true);
+        keys.set(keyLeft, !analogStickActive && c.steering < -0.18f);
+        keys.set(keyRight, !analogStickActive && c.steering > 0.18f);
     }
 
     void setPointer(Pointer pointer) {
