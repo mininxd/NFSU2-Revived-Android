@@ -52,6 +52,16 @@ public final class RoamNativeBridge {
         lanUdpBindListener = listener;
     }
 
+    private static native void nativeConfigureRegion(int region, int carMask);
+
+    public static void configureRegion(int region, int carMask) {
+        try {
+            nativeConfigureRegion(region, carMask);
+        } catch (UnsatisfiedLinkError missing) {
+            Log.w(TAG, "Regional car configuration unavailable", missing);
+        }
+    }
+
     public static native void nativeSetGameDataDir(String path);
     public static native void nativeRoamConfigure(String room, String name, String peers, boolean ghostMode, int hubIp);
     public static native void nativeRoamReceive(int srcIp, int srcPort, byte[] data);

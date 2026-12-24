@@ -23,7 +23,6 @@ public final class GameOptions {
     private static native boolean nativeSyncWidescreenIni(String path, int resX, int resY, int hudMode, int aspect, int skipIntro, int cutsceneBorders, int padSupport, String feScale);
     private static native boolean nativeSyncWidescreenDat(String path, boolean logsEnabled);
     private static native boolean nativeSyncExtraOptionsIni(String path, boolean regional, boolean lapCtrl, boolean oppCtrl, boolean lapPct, boolean drift, boolean fixes, boolean menu);
-    private static native int nativeDetectRegion(String gameRoot);
 
     static final class Option {
         final String key, title, defaultValue;
@@ -146,54 +145,11 @@ public final class GameOptions {
         }
     }
 
-    /** Game SKU for nativeRegion: -1 game default, 0 North America, 1 Europe.
-     *  When set to "auto", detects the region by checking for GLOBALTEXTURESROW.BIN
-     *  (EU-only asset) in the game directory. Falls back to -1 (NA default) if absent. */
-    static int regionCode(Context context) {
+    static int preferredRegion(Context context) {
         String region = get(context, REGION);
-        if ("eu".equals(region)) return 1;
-        if ("na".equals(region)) return 0;
-        // "auto": probe the game folder for the EU-exclusive texture row file
-        return detectRegionFromFiles(context);
-    }
-
-    /**
-     * Auto-detects region by checking for GLOBALTEXTURESROW.BIN, which only ships
-     * with the European SKU. Returns 1 (EU) if found, -1 (game default / NA) otherwise.
-     */
-    static int detectRegionFromFiles(Context context) {
-        if (nativeLoaded) {
-            try {
-                java.io.File gr = LauncherActivity.gameRoot(context);
-                int detected = nativeDetectRegion(gr != null ? gr.getAbsolutePath() : "");
-                if (detected != -1) {
-                    android.util.Log.i("NFSU2", "Region auto-detect via native game_core: found GLOBALTEXTURESROW.BIN → EU (1)");
-                    return detected;
-                }
-            } catch (Throwable ignored) {}
-        }
-        try {
-            java.io.File gr = LauncherActivity.gameRoot(context);
-            String custom = context != null ? prefs(context).getString(CUSTOM_GAME_DIR, null) : null;
-            boolean hasCustom = custom != null && !custom.trim().isEmpty();
-            String[] candidates = hasCustom ? new String[] {
-                gr != null ? gr.getAbsolutePath() + "/GLOBALTEXTURESROW.BIN" : null,
-                gr != null ? gr.getAbsolutePath() + "/globaltexturesrow.bin" : null,
-            } : new String[] {
-                gr != null ? gr.getAbsolutePath() + "/GLOBALTEXTURESROW.BIN" : null,
-                gr != null ? gr.getAbsolutePath() + "/globaltexturesrow.bin" : null,
-                android.os.Environment.getExternalStorageDirectory() + "/nfsu2/GLOBALTEXTURESROW.BIN",
-                android.os.Environment.getExternalStorageDirectory() + "/NFSU2/GLOBALTEXTURESROW.BIN",
-            };
-            for (String path : candidates) {
-                if (path != null && new java.io.File(path).isFile()) {
-                    android.util.Log.i("NFSU2", "Region auto-detect: found GLOBALTEXTURESROW.BIN → EU (1)");
-                    return 1;
-                }
-            }
-        } catch (Throwable ignored) {}
-        android.util.Log.d("NFSU2", "Region auto-detect: GLOBALTEXTURESROW.BIN not found → game default (-1)");
-        return -1;
+        if ("eu".equals(region)) return RegionAssets.EUROPE;
+        if ("na".equals(region)) return RegionAssets.NORTH_AMERICA;
+        return RegionAssets.AUTO;
     }
 
     static String get(Context context, String key) {

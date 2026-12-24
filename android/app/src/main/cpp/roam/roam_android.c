@@ -1950,12 +1950,36 @@ static inline void d3d9_cache_sync_device(uint32_t dev) {
     }
 }
 
+#define GAME_REGION 0x00864f24u
+static _Atomic int s_configured_region = -1;
+static _Atomic unsigned s_regional_car_mask;
+static bool s_applied_region;
+
+JNIEXPORT void JNICALL Java_io_mininxd_nfsu2_net_RoamNativeBridge_nativeConfigureRegion(
+        JNIEnv *env, jclass clazz, jint region, jint car_mask) {
+    (void)env;
+    (void)clazz;
+    atomic_store(&s_regional_car_mask, (unsigned)car_mask & 15u);
+    atomic_store(&s_configured_region, region == 0 || region == 1 ? region : -1);
+}
+
+static void apply_guest_region(void) {
+    if (s_applied_region || !rh_mem_committed(GAME_REGION, 4)) return;
+    int region = atomic_load(&s_configured_region);
+    if (region >= 0) MR32(GAME_REGION) = (uint32_t)region;
+    s_applied_region = true;
+    __android_log_print(ANDROID_LOG_INFO, "NFSU2-Region",
+            "Guest region=%u; available regional cars mask=%x", MR32(GAME_REGION),
+            atomic_load(&s_regional_car_mask));
+}
+
 static uint32_t hook_dispatchGuestD3D9(uint32_t token, const uint32_t *args, uint32_t *argumentCount) {
     if (!s_orig_dispatch_d3d9) return 0;
     if (!args || !argumentCount || token < 0x7e000000u || token >= 0x7e010000u) {
         return s_orig_dispatch_d3d9(token, args, argumentCount);
     }
 
+    apply_guest_region();
     uint32_t off = token - 0x7e000000u;
     uint32_t kind = off >> 12;
     uint32_t method = (off >> 4) & 0xFFu;
@@ -4917,6 +4941,7 @@ __attribute__((visibility("default"))) void nfs_roam_frame_tick(void) {
     if (!roam_android_init_symbols() || !g_p_esp || !*g_p_esp) return;
     roam_android_protect_guest_null_page();
     if (atomic_exchange(&s_tick_in_progress, 1) != 0) return;
+    apply_guest_region();
     pace_frame();
     static int s_perf_bound = 0;
     if (!s_perf_bound || (g_frame_count % 300) == 0) {
@@ -4925,7 +4950,7 @@ __attribute__((visibility("default"))) void nfs_roam_frame_tick(void) {
     }
     g_frame_count++;
     hiddenraces_frame_tick();
-    extraoptions_frame_tick();
+    extraoptions_frame_tick(atomic_load(&s_regional_car_mask) == 15u);
     garage_frame_tick();
     feng_ui_expand_tick();
     menu_fixes_tick();
