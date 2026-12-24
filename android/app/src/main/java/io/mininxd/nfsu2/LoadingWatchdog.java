@@ -22,6 +22,12 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 
 final class LoadingWatchdog {
+    static final String TRACE_FILE = "loading-events.txt";
+    static final String PREVIOUS_TRACE_FILE = "loading-events-previous.txt";
+    private static boolean traceStarted;
+    private boolean traceUnavailable;
+    private long lastTracePoll;
+    private String lastSavedTrace;
     static final String STALL_FILE = "loading-stall.txt";
     static final String CHECKPOINT_FILE = "last-loading-transition.txt";
     static final String TIMELINE_FILE = "loading-timeline.txt";
@@ -55,6 +61,8 @@ final class LoadingWatchdog {
 
     void close() {
         task.cancel(false);
+        // Serialize the final write with any poll already running.
+        WORKER.execute(this::saveLoadingTrace);
     }
 
     private void poll() {
@@ -72,6 +80,11 @@ final class LoadingWatchdog {
         long wallTime = System.currentTimeMillis();
         history.addLast(new Reading(now, sample));
         while (now - history.getFirst().uptime > HISTORY_MS) history.removeFirst();
+
+        if (now - lastTracePoll >= 2_000) {
+            lastTracePoll = now;
+            saveLoadingTrace();
+        }
 
         int previousFlow = state.flow;
         String stall = state.observe(now, sample);
@@ -93,6 +106,33 @@ final class LoadingWatchdog {
             save(STALL_FILE, report);
             save(STALL_FILE, report + "\nApp log requested for the preceding 30 seconds\n"
                     + Diagnostics.loadingLogSince(wallTime - HISTORY_MS));
+        }
+    }
+
+    private void saveLoadingTrace() {
+        if (!RoamNativeBridge.isLoaded()) return;
+        if (traceUnavailable) return;
+        String trace;
+        try {
+            trace = RoamNativeBridge.nativeLoadingTrace();
+        } catch (UnsatisfiedLinkError missingBridge) {
+            traceUnavailable = true;
+            Log.w(TAG, "Loading event trace bridge is unavailable", missingBridge);
+            return;
+        }
+        if (trace == null || trace.isEmpty() || trace.equals(lastSavedTrace)) return;
+        if (!traceStarted) {
+            File previous = new File(context.getFilesDir(), TRACE_FILE);
+            if (previous.isFile()) {
+                File backup = new File(context.getFilesDir(), PREVIOUS_TRACE_FILE);
+                if (!previous.renameTo(backup)) {
+                    Log.w(TAG, "Could not preserve the previous loading event trace");
+                }
+            }
+            traceStarted = true;
+        }
+        if (save(TRACE_FILE, "Game process " + Process.myPid() + "\nSaved " + new Date() + "\n" + trace)) {
+            lastSavedTrace = trace;
         }
     }
 
@@ -148,16 +188,18 @@ final class LoadingWatchdog {
                 + "\n\n" + Diagnostics.summary(context);
     }
 
-    private void save(String name, String report) {
+    private boolean save(String name, String report) {
         AtomicFile file = new AtomicFile(new File(context.getFilesDir(), name));
         FileOutputStream stream = null;
         try {
             stream = file.startWrite();
             stream.write(report.getBytes(StandardCharsets.UTF_8));
             file.finishWrite(stream);
+            return true;
         } catch (IOException error) {
             file.failWrite(stream);
             Log.w(TAG, "Could not save " + name, error);
+            return false;
         }
     }
 

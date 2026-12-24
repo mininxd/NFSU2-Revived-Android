@@ -4914,6 +4914,7 @@ static void lobby_frame_tick(void) {
 
 // Publish the counters and a bounded memory sample from the guest thread.
 static _Atomic uint64_t s_loading_sample = 0;
+#include "loading_trace.inc"
 
 static const struct {
     const char *name;
@@ -4921,7 +4922,7 @@ static const struct {
     size_t bytes;
 } loading_ranges[] = {
     {"game flow", 0x008654a4u, 16},
-    {"car loader", 0x008a3288u, 96},
+    {"car loader", 0x008a3288u, 112},
     {"track streamer phase", 0x0088ec68u, 32},
 };
 #define LOADING_RANGE_COUNT (sizeof(loading_ranges) / sizeof(loading_ranges[0]))
@@ -4931,7 +4932,7 @@ static struct LoadingMemory {
     uintptr_t base;
     uint64_t tick;
     unsigned valid;
-    uint32_t words[LOADING_RANGE_COUNT][24];
+    uint32_t words[LOADING_RANGE_COUNT][28];
 } s_loading_memory;
 
 static void cache_loading_memory(uint64_t tick) {
@@ -4976,7 +4977,7 @@ JNIEXPORT jstring JNICALL Java_io_mininxd_nfsu2_net_RoamNativeBridge_nativeLoadi
         for (size_t n = 0; n < words; ++n) fprintf(output, " %08x", sample.words[i][n]);
         fputc('\n', output);
         if (fd >= 0) {
-            uint32_t live[24];
+            uint32_t live[28];
             ssize_t count = pread(fd, live, loading_ranges[i].bytes,
                                   (off_t)(sample.base + loading_ranges[i].va));
             if (count == (ssize_t)loading_ranges[i].bytes) {
@@ -5003,6 +5004,7 @@ static void publish_loading_sample(void) {
     const uint64_t sample = (tick << 32) | ((stream_phase & 0xffu) << 16)
         | (car_busy << 8) | (flow & 0xffu);
     atomic_store_explicit(&s_loading_sample, sample, memory_order_relaxed);
+    trace_loading_state(flow, car_busy, stream_phase);
     if (tick == 1 || (tick & 15u) == 0) cache_loading_memory(tick);
 }
 
@@ -6076,13 +6078,15 @@ static int hook_fs_open_2(const char *path, int flags) {
         for (int v = 0; v < 2; v++) {
             if (fs_alt_speed2_exe(p, v, alt, sizeof alt)) {
                 fd = s_orig_fs_open_2(alt, flags);
-                if (fd >= 0) return fd;
+                if (fd >= 0) { trace_open(alt, fd, 0); return fd; }
             }
         }
     }
+    int result_errno = errno;
+    trace_open(p, fd, result_errno);
+    errno = result_errno;
     return fd;
 }
-
 static int hook_fs_open(const char *path, int flags, ...) {
     mode_t mode = 0;
     int has_mode = (flags & O_CREAT) != 0;
@@ -6102,13 +6106,15 @@ static int hook_fs_open(const char *path, int flags, ...) {
         for (int v = 0; v < 2; v++) {
             if (fs_alt_speed2_exe(p, v, alt, sizeof alt)) {
                 fd = s_orig_fs_open(alt, flags);
-                if (fd >= 0) return fd;
+                if (fd >= 0) { trace_open(alt, fd, 0); return fd; }
             }
         }
     }
+    int result_errno = errno;
+    trace_open(p, fd, result_errno);
+    errno = result_errno;
     return fd;
 }
-
 static ssize_t hook_fs_readlink(const char *path, char *out, size_t bufsiz) {
     char buf[PATH_MAX];
     return s_orig_fs_readlink(fs_remap_path(path, buf, sizeof buf, NULL), out, bufsiz);
@@ -6267,6 +6273,7 @@ static void install_fs_redirect_hooks(void) {
         }
     }
     if (patched > 0) {
+        install_loading_trace_hooks(h, lib_base, (size_t)page_sz);
         atomic_store(&s_fs_hooks_installed, 1);
         __android_log_print(ANDROID_LOG_INFO, "NFSU2-Hook",
             "Installed %d libc FS path-redirect GOT hooks on libnfsu2_android.so", patched);

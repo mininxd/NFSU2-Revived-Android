@@ -108,7 +108,7 @@ final class Diagnostics {
                 add(zip, "halt_log.txt", haltBytes);
             }
             for (String name : new String[]{LoadingWatchdog.STALL_FILE, LoadingWatchdog.CHECKPOINT_FILE,
-                    LoadingWatchdog.TIMELINE_FILE}) {
+                    LoadingWatchdog.TIMELINE_FILE, LoadingWatchdog.TRACE_FILE, LoadingWatchdog.PREVIOUS_TRACE_FILE}) {
                 File loadingLog = new File(context.getFilesDir(), name);
                 if (loadingLog.isFile()) {
                     try (InputStream input = new FileInputStream(loadingLog)) {
