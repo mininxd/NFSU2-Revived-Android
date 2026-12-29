@@ -247,6 +247,10 @@ public final class GameActivity extends NativeActivity {
         for(int id:android.view.InputDevice.getDeviceIds()) {
             android.view.InputDevice device=android.view.InputDevice.getDevice(id);
             if(device==null||device.isVirtual())continue;
+            // Skip internal 0-axis virtual shims (e.g. uinput-xiaomi 0666:0888) while keeping
+            // built-in gaming handhelds (Retroid, Odin, etc.) that expose analog motion ranges.
+            String devName=device.getName();
+            if(!device.isExternal()&&device.getMotionRanges().isEmpty()&&devName!=null&&devName.startsWith("uinput-"))continue;
             int sources=device.getSources();
             boolean buttons=(sources&android.view.InputDevice.SOURCE_GAMEPAD)==android.view.InputDevice.SOURCE_GAMEPAD;
             // Some fingerprint sensors advertise JOYSTICK with only a Z axis.
